@@ -56,6 +56,7 @@ def snapshot(params: dict | None = None, **overrides) -> dict:
         "show": {
             "modelfile": f"FROM /models/blobs/sha256-{WEIGHT}\nTEMPLATE x\n",
             "parameters": parameters_text(PARAMS if params is None else params),
+            "model_info": {},
             "capabilities": ["completion", "tools"],
         },
     }
@@ -114,6 +115,11 @@ class ContractTests(unittest.TestCase):
         out = validate_model_snapshot(c, TAG, snapshot(ollama_version="0.40.0"))
         self.assertEqual(out["model"], TAG)
 
+    def test_ollama_0409_profile_is_explicitly_supported(self):
+        c = contract(ollama_version="0.40.9")
+        validate_contract(c)
+        validate_model_snapshot(c, TAG, snapshot(ollama_version="0.40.9"))
+
     def test_unreviewed_ollama_version_refused(self):
         with self.assertRaises(PreflightError):
             validate_contract(contract(ollama_version="0.33.0"))
@@ -151,6 +157,32 @@ class SnapshotTests(unittest.TestCase):
         params = dict(PARAMS, presence_penalty=1.5)
         with self.assertRaisesRegex(PreflightError, "presence_penalty"):
             validate_model_snapshot(contract(), TAG, snapshot(params))
+
+    def test_ollama_0409_typical_p_uses_runtime_default_when_unset(self):
+        params = dict(PARAMS)
+        del params["typical_p"]
+        c = contract(ollama_version="0.40.9")
+        s = snapshot(params, ollama_version="0.40.9")
+        out = validate_model_snapshot(c, TAG, s)
+        self.assertEqual(out["parameters"]["typical_p"], 1.0)
+
+    def test_ollama_0409_typical_p_uses_gguf_sampling_metadata(self):
+        params = dict(PARAMS)
+        del params["typical_p"]
+        c = contract(ollama_version="0.40.9")
+        s = snapshot(params, ollama_version="0.40.9")
+        s["show"]["model_info"]["general.sampling.typ_p"] = 0.9
+        with self.assertRaisesRegex(PreflightError, "typical_p expected 1.0"):
+            validate_model_snapshot(c, TAG, s)
+
+    def test_ollama_0409_requires_model_info_for_typical_p_default(self):
+        params = dict(PARAMS)
+        del params["typical_p"]
+        c = contract(ollama_version="0.40.9")
+        s = snapshot(params, ollama_version="0.40.9")
+        del s["show"]["model_info"]
+        with self.assertRaisesRegex(PreflightError, "model_info missing"):
+            validate_model_snapshot(c, TAG, s)
 
     def test_changed_tag_digest_fails(self):
         with self.assertRaisesRegex(PreflightError, "digest changed"):

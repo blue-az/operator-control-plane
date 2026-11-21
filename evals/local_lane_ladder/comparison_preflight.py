@@ -11,8 +11,10 @@ from typing import Any
 
 # Reviewed Ollama API profiles. Keep version cohorts explicit; live preflight
 # checks each declared profile's tag parameters and actual request fields.
+# Ollama 0.40.9 rejects typical_p as a stored parameter. Its OpenAI chat adapter
+# omits that field, so validate the model's GGUF sampling metadata or 1.0 default.
 # Stop sequences are model-specific template semantics, declared per model.
-SUPPORTED_OLLAMA_VERSIONS = frozenset({"0.32.12", "0.40.0"})
+SUPPORTED_OLLAMA_VERSIONS = frozenset({"0.32.12", "0.40.0", "0.40.9"})
 PIN_FIELDS = frozenset({
     "num_ctx", "num_keep", "num_predict", "seed", "temperature", "top_k", "top_p",
     "min_p", "typical_p", "repeat_last_n", "repeat_penalty", "presence_penalty",
@@ -202,9 +204,16 @@ def validate_model_snapshot(contract: dict, tag: str, snapshot: dict) -> dict:
     require(isinstance(extra, list), f"{tag}: extra_blob_sha256s must be a list")
     require(blobs == [expected["weight_sha256"], *extra], f"{tag}: model weight blob mismatch or absent")
     actual = parse_parameters(show.get("parameters", ""))
+    effective = dict(actual)
     for key, value in contract["parameters"].items():
-        require(key in actual and type(actual[key]) in (int, float) and actual[key] == value,
-                f"{tag}: {key} expected {value!r}, observed {actual.get(key, '<unset>')!r}")
+        observed = actual.get(key)
+        if key == "typical_p" and snapshot["ollama_version"] == "0.40.9" and key not in actual:
+            model_info = show.get("model_info")
+            require(isinstance(model_info, dict), f"{tag}: model_info missing; cannot verify typical_p on Ollama 0.40.9")
+            observed = model_info.get("general.sampling.typ_p", 1.0)
+            effective[key] = observed
+        require(type(observed) in (int, float) and observed == value,
+                f"{tag}: {key} expected {value!r}, observed {observed if observed is not None else '<unset>'!r}")
     require(actual.get("stop", []) == expected["stop"], f"{tag}: stop sequences changed")
     # No unreviewed runtime overrides can hide outside the contract.
     require(set(actual) <= PIN_FIELDS | {"stop"}, f"{tag}: undeclared runtime parameters {sorted(set(actual) - PIN_FIELDS - {'stop'})}")
@@ -212,7 +221,7 @@ def validate_model_snapshot(contract: dict, tag: str, snapshot: dict) -> dict:
     require({"completion", "tools"} <= capabilities, f"{tag}: required capabilities absent")
     if contract["think"] == "on":
         require("thinking" in capabilities, f"{tag}: thinking requested but unsupported")
-    return {"model": tag, "digest": expected["digest"], "weight_sha256": blobs[0], "parameters": actual}
+    return {"model": tag, "digest": expected["digest"], "weight_sha256": blobs[0], "parameters": effective}
 
 
 def validate_request(contract: dict, payload: dict) -> None:
