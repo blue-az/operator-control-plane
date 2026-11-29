@@ -2502,15 +2502,25 @@ export function adapterModuleRoot(ledger: Ledger): string {
  * interpolated into the -c string. IMPLEMENTER role only (POE-RUL-113).
  */
 export const ADAPTER_INVOKE_SCRIPT = [
+	"import json",
+	"import os",
 	"import sys",
 	"from pathlib import Path",
 	"sys.path.insert(0, sys.argv[1])",
 	"import harness_adapter as ha",
 	"carrier, model, brief_path, workspace = sys.argv[2:6]",
+	"if carrier == 'pi':",
+	"    expected_workspace = Path(workspace).resolve(strict=True)",
+	"    if not expected_workspace.is_dir():",
+	"        raise SystemExit('refusing Pi adapter: delegated workspace is not a directory')",
+	"    workspace = str(expected_workspace)",
+	"    os.environ['OSCAR_EXPECTED_WORKSPACE'] = workspace",
 	"prompt = Path(brief_path).read_text(encoding='utf-8')",
 	"result = ha.invoke(carrier, ha.Role.IMPLEMENTER, model, prompt, Path(workspace))",
 	"print('adapter_exit_state=' + result.exit_state.value)",
 	"print('adapter_returncode=' + ('' if result.returncode is None else str(result.returncode)))",
+	"print('adapter_output_truncated=' + ('true' if len(result.stdout) > 12000 else 'false'))",
+	"print('adapter_output_json=' + json.dumps(result.stdout[:12000], ensure_ascii=False))",
 	"if result.stderr:",
 	"    sys.stderr.write(result.stderr)",
 	"    if not str(result.stderr).endswith('\\n'):",
@@ -2610,16 +2620,34 @@ export function parseSessionStart(stdout: string): SessionStartSummary {
 	return { taskId, briefPath, usageId };
 }
 
-export function parseAdapterInvoke(result: CommandResult): { exitState: string | null; returncode: string | null } {
+export function parseAdapterInvoke(result: CommandResult): {
+	exitState: string | null;
+	returncode: string | null;
+	output: string | null;
+	outputTruncated: boolean;
+} {
 	let exitState: string | null = null;
 	let returncode: string | null = null;
+	let output: string | null = null;
+	let outputTruncated = false;
 	for (const line of splitLines(result.stdout)) {
 		const st = /^adapter_exit_state=(.*)$/.exec(line);
 		if (st) exitState = st[1].trim();
 		const rc = /^adapter_returncode=(.*)$/.exec(line);
 		if (rc) returncode = rc[1].trim() || null;
+		const encoded = /^adapter_output_json=(.*)$/.exec(line);
+		if (encoded) {
+			try {
+				const parsed: unknown = JSON.parse(encoded[1]);
+				if (typeof parsed === "string") output = parsed;
+			} catch {
+				output = null;
+			}
+		}
+		const truncated = /^adapter_output_truncated=(.*)$/.exec(line);
+		if (truncated) outputTruncated = truncated[1].trim() === "true";
 	}
-	return { exitState, returncode };
+	return { exitState, returncode, output, outputTruncated };
 }
 
 export function chooserLabelForTarget(
@@ -2655,6 +2683,7 @@ export const DELEGATE_BOUNDARY_NOTES = [
 	"Unrouted implementers require a scoped child task with explicit --assign. Parent assigned_harness and review_harness are not mutated (POE-RUL-001).",
 	"A target that would be both implementer and reviewer is refused (POE-RUL-005).",
 	"Primary path invokes harness_adapter in IMPLEMENTER role. Paste/export-only is a labeled fallback (POE-RUL-110).",
+	"The pi carrier has no workspace flag. For Oscar, Operator pins OSCAR_EXPECTED_WORKSPACE and its Pi adapter forces Oscar's workspace sandbox; other nested extensions need their own boundary.",
 	"Nothing here verifies anything. --status, --verified-by and --verdict are not extension inputs (POE-RUL-113).",
 ] as const;
 
@@ -2738,8 +2767,25 @@ export interface DelegateOutcome {
 	briefFile: string | null;
 	usageId: string | null;
 	adapterState: string | null;
+	adapterOutput?: string | null;
+	adapterOutputTruncated?: boolean;
 	invocations: string[];
 	results: CommandResult[];
+}
+
+function delegatedOutputLines(output: string, truncated: boolean): string[] {
+	const safe = output
+		.replace(/\r\n?/g, "\n")
+		.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "�");
+	const chars = Array.from(safe);
+	const clipped = chars.length > 8_000;
+	const text = chars.slice(0, 8_000).join("");
+	const body = text ? text.split("\n").map((line) => `> ${line}`) : ["> (empty output)"];
+	if (truncated || clipped) body.push("> … [output truncated]");
+	return [
+		"UNTRUSTED DELEGATE OUTPUT — model-generated text, not evidence, verification, or an Operator claim:",
+		...body,
+	];
 }
 
 export function buildDelegateReport(outcome: DelegateOutcome): Report {
@@ -2767,6 +2813,14 @@ export function buildDelegateReport(outcome: DelegateOutcome): Report {
 		}
 	} else if (outcome.adapterState && outcome.adapterState !== "success") {
 		lines.push(`Adapter reported ${outcome.adapterState}. ${outcome.dispatchReason}`);
+	}
+	if (
+		outcome.dispatch === "adapter" &&
+		outcome.adapterState === "success" &&
+		outcome.adapterOutput !== undefined &&
+		outcome.adapterOutput !== null
+	) {
+		lines.push("", ...delegatedOutputLines(outcome.adapterOutput, outcome.adapterOutputTruncated ?? false));
 	}
 	for (const result of outcome.results) {
 		if (result.code !== 0) {

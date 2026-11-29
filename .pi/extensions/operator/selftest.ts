@@ -1530,6 +1530,75 @@ function tierA4(ledger: core.Ledger): void {
 	check("the report says parent routing is unchanged", report.lines.some((l) => l.includes("routing is unchanged")));
 	check("the report keeps the boundary notes", report.lines.some((l) => l.includes("Paste/export-only is a labeled fallback")));
 	check("the report records operator invocations", report.invocations.some((i) => i.startsWith("./operator task-create")));
+	const adapterModule = join(fixture, "adapter-module");
+	mkdirSync(adapterModule);
+	writeFileSync(join(adapterModule, "harness_adapter.py"), [
+		"import os",
+		"from pathlib import Path",
+		"class Role: IMPLEMENTER = 'implementer'",
+		"class State: value = 'success'",
+		"class Result:",
+		"    exit_state = State()",
+		"    returncode = 0",
+		"    stdout = os.environ.get('ADAPTER_STUB_OUTPUT', '')",
+		"    stderr = ''",
+		"def invoke(*args):",
+		"    workspace = Path(args[-1]).resolve(strict=True)",
+		"    assert os.environ.get('OSCAR_EXPECTED_WORKSPACE') == str(workspace)",
+		"    observed = os.environ.get('ADAPTER_EXPECTED_WORKSPACE_FILE')",
+		"    if observed: Path(observed).write_text(str(workspace))",
+		"    return Result()",
+	].join("\n"));
+	const adapterBrief = join(fixture, "adapter brief.md");
+	writeFileSync(adapterBrief, "bounded task brief");
+	const adapterScriptRun = spawnSync("python3", ["-c", core.ADAPTER_INVOKE_SCRIPT, adapterModule, "pi", "mock/model", adapterBrief, fixture], {
+		cwd: fixture,
+		encoding: "utf8",
+		env: {
+			...process.env,
+			ADAPTER_STUB_OUTPUT: "Oscar read fixture: VALUE_42\u001b[31m\nsecond line",
+			OSCAR_EXPECTED_WORKSPACE: "/tmp/model-selected-workspace",
+			ADAPTER_EXPECTED_WORKSPACE_FILE: join(fixture, "adapter-expected-workspace.txt"),
+		},
+	});
+	eq("adapter launcher stub exits 0", adapterScriptRun.status ?? 1, 0);
+	eq("adapter launcher overrides a model-selected Oscar root with the canonical delegated workspace", readFileSync(join(fixture, "adapter-expected-workspace.txt"), "utf8"), realpathSync(fixture));
+	const adapterResult = core.parseAdapterInvoke({
+		code: 0,
+		stdout: adapterScriptRun.stdout,
+		stderr: adapterScriptRun.stderr,
+	});
+	eq("adapter output parses from its JSON envelope", adapterResult.output, "Oscar read fixture: VALUE_42\u001b[31m\nsecond line");
+	const adapterReport = core.buildDelegateReport({
+		parentTaskId: "selftest-alpha", workTaskId: "selftest-alpha-via-grok", target: resolvedGrok,
+		route: childRoute, dispatch: "adapter", dispatchReason: "in-repo adapter invocation",
+		childCreated: false, parentAssignedHarness: "grok", parentReviewHarness: "codex",
+		briefFile: parsedStart.briefPath, usageId: parsedStart.usageId,
+		adapterState: adapterResult.exitState, adapterOutput: adapterResult.output,
+		adapterOutputTruncated: adapterResult.outputTruncated, invocations: [], results: [],
+	});
+	const adapterReportText = adapterReport.lines.join("\n");
+	check("successful adapter report includes output as untrusted narration", adapterReportText.includes("Oscar read fixture: VALUE_42") && adapterReportText.includes("UNTRUSTED DELEGATE OUTPUT") && adapterReportText.includes("not evidence, verification"));
+	check("adapter output is quoted and terminal control characters are removed", adapterReportText.includes("> Oscar read fixture") && !adapterReportText.includes("\u001b"));
+	const clippedReport = core.buildDelegateReport({
+		parentTaskId: "selftest-alpha", workTaskId: "selftest-alpha-via-grok", target: resolvedGrok,
+		route: childRoute, dispatch: "adapter", dispatchReason: "in-repo adapter invocation",
+		childCreated: false, parentAssignedHarness: "grok", parentReviewHarness: "codex",
+		briefFile: parsedStart.briefPath, usageId: parsedStart.usageId, adapterState: "success",
+		adapterOutput: "x".repeat(8_001), adapterOutputTruncated: false, invocations: [], results: [],
+	});
+	check("delegate report caps untrusted output", clippedReport.lines.join("\n").includes("[output truncated]"));
+	check("adapter invoke serializes child stdout as a JSON envelope", core.ADAPTER_INVOKE_SCRIPT.includes("adapter_output_json") && core.ADAPTER_INVOKE_SCRIPT.includes("json.dumps"));
+	check("Pi launcher passes a canonical expected Oscar workspace", core.ADAPTER_INVOKE_SCRIPT.includes("OSCAR_EXPECTED_WORKSPACE") && core.ADAPTER_INVOKE_SCRIPT.includes("resolve(strict=True)"));
+	const invalidWorkspaceRun = spawnSync("python3", ["-c", core.ADAPTER_INVOKE_SCRIPT, adapterModule, "pi", "mock/model", adapterBrief, join(fixture, "missing-workspace")], {
+		cwd: fixture, encoding: "utf8",
+	});
+	check("adapter launcher fails closed for a missing delegated workspace", invalidWorkspaceRun.status !== 0);
+	const truncatedAdapterRun = spawnSync("python3", ["-c", core.ADAPTER_INVOKE_SCRIPT, adapterModule, "pi", "mock/model", adapterBrief, fixture], {
+		cwd: fixture, encoding: "utf8", env: { ...process.env, ADAPTER_STUB_OUTPUT: "x".repeat(12_001) },
+	});
+	const truncatedAdapter = core.parseAdapterInvoke({ code: truncatedAdapterRun.status ?? 1, stdout: truncatedAdapterRun.stdout, stderr: truncatedAdapterRun.stderr });
+	check("adapter launcher caps relayed stdout and flags truncation", truncatedAdapterRun.status === 0 && truncatedAdapter.outputTruncated && truncatedAdapter.output?.length === 12_000);
 
 	const after = core.summarizeDoctor(op(fixture, core.doctorArgv()));
 	check("doctor still passes after delegate child-task writes", after.ok, after.headline);

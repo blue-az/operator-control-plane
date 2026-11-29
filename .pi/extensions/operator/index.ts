@@ -1578,6 +1578,8 @@ export default async function operatorExtension(pi: ExtensionAPI) {
 				briefExists: Boolean(briefFile),
 			});
 			let adapterState: string | null = null;
+			let adapterOutput: string | null = null;
+			let adapterOutputTruncated = false;
 			let adapterArgv: string[] | null = null;
 			if (dispatch.path === "adapter" && briefFile) {
 				try {
@@ -1597,6 +1599,8 @@ export default async function operatorExtension(pi: ExtensionAPI) {
 					invocations.push(core.formatAdapterInvocation(adapterArgv));
 					const parsedAdapter = core.parseAdapterInvoke(adapterResult);
 					adapterState = parsedAdapter.exitState;
+					adapterOutput = parsedAdapter.output;
+					adapterOutputTruncated = parsedAdapter.outputTruncated;
 					if (adapterState !== "success") {
 						dispatch = {
 							path: "paste-fallback",
@@ -1626,6 +1630,8 @@ export default async function operatorExtension(pi: ExtensionAPI) {
 					briefFile,
 					usageId,
 					adapterState,
+					adapterOutput,
+					adapterOutputTruncated,
 					invocations,
 					results,
 				}),

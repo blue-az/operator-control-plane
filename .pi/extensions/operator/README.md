@@ -138,7 +138,13 @@ implementer on the parent, you confirm a scoped child task with explicit
 `--assign` instead of mutating parent routing. A target that would be both
 implementer and reviewer is refused. The primary path invokes
 `harness_adapter` in IMPLEMENTER role with the written brief; paste/export is
-a labeled fallback.
+a labeled fallback. Successful adapter stdout is shown in the delegate report as
+capped, explicitly untrusted model output; it is not a claim, evidence, or
+verification. The `pi` carrier has no workspace flag, so Operator sets a trusted
+canonical `OSCAR_EXPECTED_WORKSPACE` for its child process. Oscar's Pi extension
+removes the model-selectable workspace argument, validates that root against
+Pi's canonical cwd, and invokes Oscar with `--workspace <root> --sandbox workspace`.
+Other nested extensions/tools still need their own workspace boundary.
 
 ## Experimental verifier run
 
