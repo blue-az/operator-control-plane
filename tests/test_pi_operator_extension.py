@@ -72,7 +72,10 @@ class PiOperatorExtensionLayoutTest(unittest.TestCase):
         # helper modules must stay inside the subdirectory so they are imported
         # by index.ts rather than loaded as extensions in their own right.
         names = sorted(p.name for p in EXTENSION_DIR.glob("*.ts"))
-        self.assertEqual(names, ["client.ts", "core.ts", "index.ts", "render.ts", "selftest.ts"])
+        self.assertEqual(
+            names,
+            ["bounded.test.ts", "bounded.ts", "client.ts", "core.ts", "index.ts", "render.ts", "selftest.ts"],
+        )
         self.assertFalse(
             list((EXTENSION_DIR.parent).glob("*.ts")),
             "loose .ts files in .pi/extensions/ would each load as an extension",
@@ -197,6 +200,10 @@ class PiOperatorExtensionLayoutTest(unittest.TestCase):
         self.assertEqual(
             registered,
             [
+                "op:bounded-delete",
+                "op:bounded-export",
+                "op:bounded-prune",
+                "op:bounded-run",
                 "op:claim",
                 "op:crystal",
                 "op:crystal-attach",

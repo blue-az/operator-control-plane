@@ -15,8 +15,11 @@ are implemented; that is not completed dogfood or independent acceptance.
 
 Optional capabilities remain optional: configured delegation/target editing,
 model-based reviews, PBC drafts/validation, crystal workflows and experimental
-GUI/UID review launchers. They are commands in one extension, not independently
-loadable plugins. No new plugin framework or setup wizard is part of this alpha.
+GUI/UID review launchers. An untagged bounded Oscar-run implementation is now
+being developed in the working tree; it is not part of an accepted/released
+alpha until its separate PBC gates and provider review are complete. These are
+commands in one extension, not independently loadable plugins. No new plugin
+framework or setup wizard is part of this alpha.
 
 ## Package payload (B1)
 
@@ -27,7 +30,9 @@ frontend allowlist, enumerated here for static review:
 package.json                         # npm includes this automatically
 LICENSE
 README.md                            # repository/backend overview
+bounded_execution.py                 # bounded manifest/run-artifact helper
 .pi/extensions/operator/index.ts
+.pi/extensions/operator/bounded.ts
 .pi/extensions/operator/core.ts
 .pi/extensions/operator/client.ts
 .pi/extensions/operator/render.ts
@@ -49,7 +54,9 @@ There is no npm release in this scope.
 
 Excluded from the packed frontend: `.operator/`, `.agent-crystals/`, credentials,
 local ledger contracts/settings, transcripts, generated boards, evaluation data,
-tests, selftests, Python backend executables and unrelated worktree changes.
+tests, selftests, the `operator` CLI and unrelated worktree changes. The included
+`bounded_execution.py` is only the optional manifest/run-artifact helper; it does
+not bundle or replace the Operator backend.
 `.agent-crystals/` is now ignored at every directory depth. Ignore rules do not
 remove files already tracked; tracked-tree inspection remains necessary.
 
@@ -89,6 +96,17 @@ Recipients of the tag get the whole tracked tree, which is already public.
 - Review/delegation require configured harnesses, models, carriers and provider
   authentication. UID review launchers additionally require Unix/sudo/GUI askpass,
   an enforced verifier policy and appropriate account/filesystem permissions.
+
+## Unreleased bounded execution worktree note
+
+The bounded feature is still draft behavior (PBC remains `status: draft`) and has
+not passed the required live owner-reviewed pilot. The local implementation
+limits the worker route to Oscar `openai-codex`, requires the local `oscar` and
+`pi` CLIs plus the trusted Oscar Pi adapter path, and imports the selected Codex
+CLI sign-in only into a temporary per-run Oscar home after confirmation. Local
+checks use fake executables and disposable ledgers; they make no provider calls
+and do not import credentials. Do not distribute or describe this working tree
+as an accepted bounded-execution release.
 
 ## Setup contract for recipients (after release, not executed now)
 

@@ -56,6 +56,9 @@ No workflow validation was run for this packaging pass.
 | `/op:handoff` | `./operator handoff-add --task … --by <session>` from an editor draft | only on confirmation |
 | `/op:supervisor-review [claim-id]` | **experimental** `./operator review-delegate` for one named claim | only on confirmation (review bundle, never verification) |
 | `/op:delegate [task-id] [alias]` | **experimental** `task-create --assign` when unrouted, then `session-start` / brief, then `harness_adapter` IMPLEMENTER | only on confirmation; parent routing is never mutated |
+| `/op:bounded-run` | one Pi→Oscar read-only dispatch from an owner-entered exact source manifest; metadata-only trace under `.operator/runs/<id>` | one explicit confirmation; run record retained until owner deletion |
+| `/op:bounded-export [run-id]` | metadata-only ZIP (`run.json` + `trace.jsonl`) | separate confirmation; no worker prose or file contents |
+| `/op:bounded-delete [run-id]` / `/op:bounded-prune` | remove retained metadata and deterministic temporary leftovers | owner confirmation required |
 | `/op:popup` | **experimental** GUI `sudo -A` askpass for the **latest** uid-isolated launch (`/op:popup sample` → `sudo -A true`; `/op:popup credentials` → `sudo -A -v`; `/op:popup list` to choose) | no ledger write; does not verify |
 | `/pbc:validate [path]` | pinned Route C wrapper; defaults to cwd `owners-manual/pbc` | no |
 | `/pbc:define [file.pbc.md]` | edit structured product-shape draft; validate, preview, confirm | document only |
@@ -127,6 +130,27 @@ review target, but trusted authority is still a separate Unix verifier identity
 such as `operator-verifier`. Trusted UID runs write a `sudo -u` script for
 **you** to authorize; this session does not run it and does not silently fall
 back to advisory. Broker-enrolled ledgers fail closed as unavailable.
+
+`/op:bounded-run` is a separate opt-in path; it does not modify `/op:delegate`.
+It requires a selected Operator task, exact relative paths (12 files / 128 KiB
+per file / 512 KiB total), a current Pi carrier model, an owner-entered Oscar
+worker model, and `OSCAR_PI_ADAPTER` or an explicitly selected absolute path to
+Oscar's `contrib/pi-adapter/oscar.ts`. The worker route is currently limited to
+`openai-codex`; after the one preview confirmation it imports only the Codex CLI
+sign-in into a fresh temporary `OSCAR_HOME`, which is removed in `finally` and
+by owner deletion after a crash. The child Pi process loads only that adapter and
+only the `oscar` tool; Oscar is pinned to the staged workspace, `read_file`
+only, `--approve never`, `--sandbox workspace`, eight turns and a 20-minute total
+run cap. There is no retry or fallback. The trace records structured tool
+metadata and reported token counts, never file contents or response text; the
+worker response is returned separately as `UNTRUSTED DELEGATE OUTPUT`. The
+Oscar adapter suppresses bounded progress text and applies known-pattern
+credential scrubbing before the carrier-facing tool result and temporary
+response file; this is heuristic, not general secret detection. Selected file
+contents are still intentionally sent to the selected worker provider. Carrier
+usage and per-run cost are unknown unless separately reported. Tests use
+throwaway paths and do not perform credential imports or provider calls. This is
+a draft MVP implementation, not a live-provider acceptance claim.
 
 `/op:delegate` is chooser-first over configured model/persona targets in
 `targets.json`. Each target shows ledger harness id, carrier/adapter id,

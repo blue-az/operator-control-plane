@@ -16,6 +16,9 @@
  *   /op:handoff             record closeout from an editor-first draft (step 2)
  *   /op:supervisor-review   wrap ./operator review-delegate for one named claim (step 3)
  *   /op:delegate            send bounded implementation work to another agent (step 4)
+ *   /op:bounded-run         one owner-confirmed, read-only Oscar run with exact source scope
+ *   /op:bounded-export      export metadata-only bounded run record
+ *   /op:bounded-delete      owner-confirmed deletion/pruning of a bounded run
  *   /op:popup               GUI sudo askpass for uid-isolated review launches (experimental)
  *   /op:roadmap             show ladder, recent dogfood issues, and future features
  *   /op:roadmap --project   read-only project-prefix dashboard (alias of /op:project)
@@ -46,7 +49,8 @@
  *     before it runs, and a decline is reported as loudly as a write.
  */
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { REPORT_ENTRY_TYPE } from "./core.ts";
@@ -56,6 +60,15 @@ import { createWorkflows } from "./workflows/commands.ts";
 import { registerLifeboat } from "./workflows/lifeboat.ts";
 import { createTargetHandler } from "./workflows/targets.ts";
 import { createVerifyHandler } from "./workflows/verify.ts";
+import {
+  boundedPreviewLines,
+  deleteBoundedRun,
+  selectedCodexAuthSource,
+  exportBoundedRun,
+  inspectBoundedManifest,
+  listBoundedRuns,
+  runBoundedDispatch,
+} from "./bounded.ts";
 
 /** Session-scoped task selection. Never written to the ledger on its own. */
 let sessionTask: string | null = null;
@@ -251,6 +264,223 @@ export default async function operatorExtension(pi: ExtensionAPI) {
 	pi.registerCommand("op:targets", {
 		description: "Operator: list/add/edit/remove delegation targets; confirmed config changes, never task routing",
 		handler: createTargetHandler({ ledger: requireLedger, emit }),
+	});
+	pi.registerCommand("op:bounded-run", {
+		description: "Operator: one confirmed, read-only Oscar run with an exact selected-source manifest",
+		handler: async (_args, ctx) => {
+			const command = "/op:bounded-run";
+			const ledger = requireLedger(ctx);
+			if (!ledger) return;
+			const refuseBounded = (reason: string) => emit(ctx, core.buildDeclinedReport(command, "Bounded Oscar execution", reason, null));
+			if (!ctx.hasUI) {
+				refuseBounded("This flow requires a UI for source selection, provider disclosure, and one explicit dispatch confirmation.");
+				return;
+			}
+			const { taskId } = resolveActiveTask(ledger);
+			if (!taskId || !core.taskRecordExists(ledger, taskId)) {
+				refuseBounded("Select an existing Operator task first with /op:tasks and /op:use <task-id>.");
+				return;
+			}
+			const carrier = ctx.model;
+			if (!carrier?.provider || !carrier.id) {
+				refuseBounded("Pi carrier provider/model is unavailable; refusing to guess the data-sharing route.");
+				return;
+			}
+			const shownTask = await runOperator(pi, ledger, core.taskShowArgv(taskId));
+			const taskShow = core.parseTaskShow(shownTask.stdout);
+			if (shownTask.code !== 0 || !taskShow) {
+				refuseBounded("Could not read the selected Operator task; no worker was started.");
+				return;
+			}
+			const objective = taskShow.fields.Objective ?? taskId;
+			const taskAnswer = await ctx.ui.editor("Bounded Oscar task (one self-contained read-only objective)", objective);
+			if (taskAnswer === undefined || !taskAnswer.trim()) {
+				refuseBounded("Cancelled without dispatch; no run record was created.");
+				return;
+			}
+			const sourceAnswer = await ctx.ui.input("Absolute source root for selected files", ctx.cwd);
+			if (sourceAnswer === undefined || !sourceAnswer.trim()) {
+				refuseBounded("Cancelled before manifest selection; no run record was created.");
+				return;
+			}
+			const sourceRoot = sourceAnswer.trim();
+			if (!isAbsolute(sourceRoot)) {
+				refuseBounded("Source root must be an absolute path.");
+				return;
+			}
+			const pathsAnswer = await ctx.ui.editor("Exact workspace-relative regular-file paths (one per line; no globs/directories)", "");
+			if (pathsAnswer === undefined) {
+				refuseBounded("Cancelled before manifest validation; no run record was created.");
+				return;
+			}
+			const paths = pathsAnswer.split(/\r?\n/).map((path) => path.trim()).filter(Boolean);
+			let manifest;
+			try {
+				manifest = await inspectBoundedManifest(ledger.root, sourceRoot, paths);
+			} catch (err) {
+				refuseBounded(`Manifest refused: ${err instanceof Error ? err.message : String(err)}`);
+				return;
+			}
+			const workerModelAnswer = await ctx.ui.input("Oscar openai-codex worker model id (no automatic fallback)", "");
+			if (workerModelAnswer === undefined || !workerModelAnswer.trim()) {
+				refuseBounded("No worker model selected; no run record was created.");
+				return;
+			}
+			let codexAuth: { directory: string; file: string };
+			try {
+				codexAuth = selectedCodexAuthSource();
+			} catch (err) {
+				refuseBounded(`Selected Codex CLI auth source is unavailable or unsafe: ${err instanceof Error ? err.message : String(err)}`);
+				return;
+			}
+			const configuredAdapter = process.env.OSCAR_PI_ADAPTER ?? "";
+			const adapterAnswer = await ctx.ui.input("Absolute trusted Oscar Pi adapter path (oscar.ts)", configuredAdapter);
+			if (adapterAnswer === undefined || !adapterAnswer.trim()) {
+				refuseBounded("No trusted Oscar Pi adapter selected; no run record was created.");
+				return;
+			}
+			let adapterPath: string;
+			try {
+				adapterPath = realpathSync(adapterAnswer.trim());
+				if (!existsSync(join(dirname(adapterPath), "workspace.mjs")) || !existsSync(join(dirname(adapterPath), "trace.mjs"))) {
+					throw new Error("workspace.mjs or trace.mjs is missing beside oscar.ts");
+				}
+			} catch (err) {
+				refuseBounded(`Oscar Pi adapter is unavailable: ${err instanceof Error ? err.message : String(err)}`);
+				return;
+			}
+			const task = taskAnswer.trim();
+			if (Buffer.byteLength(task, "utf8") > 8 * 1024) {
+				refuseBounded("Task brief exceeds the 8192 UTF-8 byte limit.");
+				return;
+			}
+			const preview = boundedPreviewLines({
+				taskId,
+				task,
+				sourceRoot,
+				manifest,
+				carrierProvider: carrier.provider,
+				carrierModel: carrier.id,
+				workerModel: workerModelAnswer.trim(),
+				adapterPath,
+				authSource: codexAuth.file,
+			});
+			const confirmed = await ctx.ui.confirm("Dispatch one bounded Oscar run?", preview.join("\n"));
+			if (!confirmed) {
+				refuseBounded("Declined at the dispatch preview; no Pi/Oscar process started and no run record was created.");
+				return;
+			}
+			ctx.ui.setStatus("operator", "running one bounded Oscar dispatch…");
+			try {
+				const result = await runBoundedDispatch({
+					ledgerRoot: ledger.root,
+					sourceRoot,
+					paths,
+					manifest,
+					taskId,
+					task,
+					carrierProvider: carrier.provider,
+					carrierModel: carrier.id,
+					workerModel: workerModelAnswer.trim(),
+					adapterPath,
+					codexHome: codexAuth.directory,
+					codexAuthSource: codexAuth.file,
+					signal: ctx.signal,
+				});
+				const totalBytes = manifest.reduce((sum, entry) => sum + entry.bytes, 0);
+				const relativeTrace = result.tracePath ? result.tracePath.slice(ledger.root.length + 1) : "(not created)";
+				const usage = result.usage
+					? Object.entries(result.usage).map(([key, value]) => `${key}=${value}`).join(", ")
+					: "unknown (provider did not report usage)";
+				const lines = [
+					`Run: ${result.runId || "not started"}`,
+					`Status: ${result.status}`,
+					`Selected source: ${manifest.length} files, ${totalBytes} bytes`,
+					`Successful structured reads: ${result.successfulReads.join(", ") || "none"}`,
+					`Missing required reads: ${result.missingReads.join(", ") || "none"}`,
+					`Metadata-only trace: ${relativeTrace}`,
+					`Worker usage: ${usage}; carrier usage: unknown; per-run cost: unknown`,
+					"Worker prose is not evidence, verification, or task completion.",
+				];
+				if (result.error) lines.push(`Execution note: ${result.error}`);
+				if (result.outputTruncated) lines.push("Worker output reached the 6,000-character cap.");
+				if (result.outputRedacted) lines.push("Worker response was withheld because it matched a known credential-like pattern.");
+				if (result.workerOutput) lines.push("", "UNTRUSTED DELEGATE OUTPUT — Oscar worker response:", result.workerOutput);
+				const ok = result.status === "completed";
+				emit(ctx, {
+					command,
+					title: "Bounded Oscar execution",
+					headline: `${result.runId || "no run"} ${result.status}`,
+					level: ok ? "info" : result.status === "incomplete" || result.status === "blocked" ? "warning" : "error",
+					lines,
+					invocations: ["one Pi carrier invocation; at most one Oscar worker dispatch; no retry/fallback"],
+				});
+			} catch (err) {
+				refuseBounded(`Bounded dispatch failed: ${err instanceof Error ? err.message : String(err)}`);
+			} finally {
+				ctx.ui.setStatus("operator", undefined);
+			}
+		},
+	});
+	const boundedRunPicker = async (args: string, ctx: ExtensionCommandContext): Promise<{ ledger: core.Ledger; runId: string } | null> => {
+		const ledger = requireLedger(ctx);
+		if (!ledger) return null;
+		if (!ctx.hasUI) {
+			ctx.ui.notify("Bounded run export/delete requires owner confirmation UI.", "error");
+			return null;
+		}
+		const runIds = listBoundedRuns(ledger.root);
+		if (runIds.length === 0) {
+			ctx.ui.notify("No retained bounded runs.", "warning");
+			return null;
+		}
+		let runId = args.trim();
+		if (!runId) runId = (await ctx.ui.select("Select a retained bounded run", runIds)) ?? "";
+		if (!runIds.includes(runId)) {
+			ctx.ui.notify("Unknown bounded run id; no run artifact changed.", "error");
+			return null;
+		}
+		return { ledger, runId };
+	};
+	pi.registerCommand("op:bounded-export", {
+		description: "Operator: export a metadata-only bounded run record",
+		handler: async (args, ctx) => {
+			const picked = await boundedRunPicker(args, ctx);
+			if (!picked) return;
+			const destinationAnswer = await ctx.ui.input("Absolute destination for metadata-only ZIP export", join(picked.ledger.root, `${picked.runId}.zip`));
+			if (destinationAnswer === undefined || !destinationAnswer.trim() || !isAbsolute(destinationAnswer.trim())) {
+				ctx.ui.notify("Export cancelled or destination was not absolute; run record unchanged.", "warning");
+				return;
+			}
+			const destination = destinationAnswer.trim();
+			if (!(await ctx.ui.confirm("Export this metadata-only run bundle?", `Run: ${picked.runId}\nDestination: ${destination}\nContains run.json and metadata-only trace.jsonl; excludes worker response and file contents.`))) return;
+			try {
+				await exportBoundedRun(picked.ledger.root, picked.runId, destination);
+				ctx.ui.notify(`Exported metadata-only run ${picked.runId}.`, "info");
+			} catch (err) {
+				ctx.ui.notify(`Run export failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+			}
+		},
+	});
+	const boundedDeleteHandler = async (args: string, ctx: ExtensionCommandContext) => {
+		const picked = await boundedRunPicker(args, ctx);
+		if (!picked) return;
+		const ok = await ctx.ui.confirm("Delete this retained bounded run?", `Run: ${picked.runId}\nRemoves run.json, metadata-only trace, and any remaining deterministic temporary workspace/Oscar home. This cannot be undone.`);
+		if (!ok) return;
+		try {
+			await deleteBoundedRun(picked.ledger.root, picked.runId);
+			ctx.ui.notify(`Deleted bounded run ${picked.runId}.`, "info");
+		} catch (err) {
+			ctx.ui.notify(`Run deletion failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+		}
+	};
+	pi.registerCommand("op:bounded-delete", {
+		description: "Operator: owner-confirmed deletion/pruning of a retained bounded run",
+		handler: boundedDeleteHandler,
+	});
+	pi.registerCommand("op:bounded-prune", {
+		description: "Operator: alias for owner-confirmed deletion of a retained bounded run",
+		handler: boundedDeleteHandler,
 	});
 	const workflows = createWorkflows(pi, { ledger: requireLedger, writeContext: requireWriteContext, emit });
 	pi.registerCommand("pbc:validate", {

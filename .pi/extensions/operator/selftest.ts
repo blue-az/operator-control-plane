@@ -2079,6 +2079,10 @@ async function tierB(piPackage: string | null): Promise<unknown[] | null> {
 	if (!ext) return null;
 	const names = [...ext.commands.keys()].sort();
 	eq("registers exactly the implemented Operator commands", names, [
+		"op:bounded-delete",
+		"op:bounded-export",
+		"op:bounded-prune",
+		"op:bounded-run",
 		"op:claim",
 		"op:crystal",
 		"op:crystal-attach",
@@ -2190,6 +2194,7 @@ async function tierC(piPackage: string | null, ledger: core.Ledger): Promise<voi
 	let selectAnswer: string | undefined;
 	const selectQueue: Array<string | undefined> = [];
 	const inputQueue: Array<string | undefined> = [];
+	let editorQueue: Array<string | undefined> = [];
 	let editorFn: (prefill: string) => string | undefined = () => undefined;
 	let sessionIdValue: string | null = "01a05bf2-9c1e-7a2b-8000-0123456789ab";
 	const notifications: Array<[string, string]> = [];
@@ -2198,6 +2203,7 @@ async function tierC(piPackage: string | null, ledger: core.Ledger): Promise<voi
 		cwd: ledger.root,
 		hasUI: true,
 		mode: "tui",
+		model: { provider: "openai-codex", id: "test-carrier-model" },
 		isProjectTrusted: () => true,
 		sessionManager: {
 			getEntries: () => [],
@@ -2211,7 +2217,7 @@ async function tierC(piPackage: string | null, ledger: core.Ledger): Promise<voi
 			select: async (_title: string, _options: string[]) =>
 				selectQueue.length > 0 ? selectQueue.shift() : selectAnswer,
 			input: async () => (inputQueue.length > 0 ? inputQueue.shift() : undefined),
-			editor: async (_title: string, prefill = "") => editorFn(prefill),
+			editor: async (_title: string, prefill = "") => editorQueue.length > 0 ? editorQueue.shift() : editorFn(prefill),
 			setStatus: (key: string, text?: string) => {
 				statusCalls.push([key, text]);
 			},
@@ -2393,6 +2399,34 @@ async function tierC(piPackage: string | null, ledger: core.Ledger): Promise<voi
 	await commands.get("op:use")!.handler("", ctx);
 	report = lastReport();
 	eq("the chooser selects the picked task", report.headline, "selftest-alpha (this pi session only)");
+
+	// Bounded-run preview validates its exact source manifest before confirmation,
+	// but a decline must start no Pi/Oscar process and must not create run state.
+	const boundedSource = mkdtempSync(join(tmpdir(), "op-bounded-source-"));
+	process.on("exit", () => rmSync(boundedSource, { recursive: true, force: true }));
+	writeFileSync(join(boundedSource, "summary.txt"), "disposable fixture\n", "utf8");
+	const fakeOscarAdapter = mkdtempSync(join(tmpdir(), "op-bounded-adapter-"));
+	process.on("exit", () => rmSync(fakeOscarAdapter, { recursive: true, force: true }));
+	const fakeCodexHome = mkdtempSync(join(tmpdir(), "op-bounded-codex-"));
+	process.on("exit", () => rmSync(fakeCodexHome, { recursive: true, force: true }));
+	writeFileSync(join(fakeCodexHome, "auth.json"), "test-only-auth-sentinel", { mode: 0o600 });
+	const previousCodexHome = process.env.CODEX_HOME;
+	process.env.CODEX_HOME = fakeCodexHome;
+	writeFileSync(join(fakeOscarAdapter, "oscar.ts"), "// fixture adapter\n");
+	writeFileSync(join(fakeOscarAdapter, "workspace.mjs"), "// fixture workspace\n");
+	writeFileSync(join(fakeOscarAdapter, "trace.mjs"), "// fixture trace\n");
+	inputQueue.push(boundedSource, "test-worker-model", join(fakeOscarAdapter, "oscar.ts"));
+	editorQueue.push("Read the selected fixture and summarize it.", "summary.txt");
+	confirmAnswer = false;
+	const runsBeforeDecline = existsSync(join(ledger.ledgerDir, "runs")) ? readdirSync(join(ledger.ledgerDir, "runs")) : [];
+	await commands.get("op:bounded-run")!.handler("", ctx);
+	report = lastReport();
+	eq("declining bounded execution reports no dispatch", report.headline, "nothing written");
+	check("declining bounded execution starts no worker", report.lines.some((line) => /no Pi\/Oscar process started/i.test(line)));
+	const runsAfterDecline = existsSync(join(ledger.ledgerDir, "runs")) ? readdirSync(join(ledger.ledgerDir, "runs")) : [];
+	eq("declining bounded execution writes no run ledger", runsAfterDecline, runsBeforeDecline);
+	if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+	else process.env.CODEX_HOME = previousCodexHome;
 
 	// --- step 2 authoring writes, driven through the real handlers -----------
 	// Point the session at the unused fixture task so these writes are isolated

@@ -23,7 +23,9 @@
   "files": [
     "LICENSE",
     "README.md",
+    "bounded_execution.py",
     ".pi/extensions/operator/index.ts",
+    ".pi/extensions/operator/bounded.ts",
     ".pi/extensions/operator/core.ts",
     ".pi/extensions/operator/client.ts",
     ".pi/extensions/operator/render.ts",
